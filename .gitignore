@@ -16,6 +16,8 @@ package_version
 # Binaries
 *.o
 *.hex
+# Silver Reed firmware, downloaded by the build workflow
+/src/main/resources/base/ayab/firmware/firmware-esp32c3.bin
 # Obsolete Directories
 documents/
 patterns/

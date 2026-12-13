@@ -27,6 +27,8 @@ import logging
 import os
 import platform
 import re
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from subprocess import run, STDOUT, PIPE, check_output, CalledProcessError
 
 from .firmware_flash_gui import Ui_Firmware
@@ -48,6 +50,10 @@ class FirmwareFlash(QDialog):
     # Arduino programmers and their `avrdude` names
     programmer_dict = {
         "uno": "arduino",
+    }
+    # Espressif controllers, flashed with esptool, and their `esptool` names
+    esp_chip_dict = {
+        "esp32c3": "esp32c3",
     }
 
     port: str
@@ -155,15 +161,21 @@ class FirmwareFlash(QDialog):
             if firmware.get("version") == firmware_key:
                 firmware_name = firmware.get("file")
 
-        command = self.generate_command(
-            base_dir, os_name, controller_name, firmware_name
-        )
-        if command is None:
-            return False
-        # else
         try:
-            check_output(command, stderr=STDOUT, timeout=10, shell=True)
-        except Exception as e:
+            if controller_name in self.esp_chip_dict:
+                binary_file = self.firmware_path(firmware_name)
+                if binary_file is None:
+                    return False
+                self.run_esptool(self.esp_chip_dict[controller_name], binary_file)
+            else:
+                command = self.generate_command(
+                    base_dir, os_name, controller_name, firmware_name
+                )
+                if command is None:
+                    return False
+                check_output(command, stderr=STDOUT, timeout=10, shell=True)
+        # esptool raises SystemExit on usage errors: it must not quit AYAB
+        except (Exception, SystemExit) as e:
             self.__logger.error("Error flashing firmware: %r", e)
             if isinstance(e, CalledProcessError):
                 self.__logger.error("Command output: %r", e.output)
@@ -182,6 +194,43 @@ class FirmwareFlash(QDialog):
             )
             self.close()
             return True
+
+    def run_esptool(self, chip: str, binary_file: str) -> None:
+        """Write a merged firmware image to an Espressif controller.
+
+        esptool is called in-process: `python -m esptool` cannot be used,
+        because in the packaged app `sys.executable` is AYAB.
+        """
+        args = ["--chip", chip, "--port", self.port]
+        args += ["write-flash", "0x0", binary_file]
+        self.__logger.debug("esptool %s", args)
+        # Besides logging the output, the redirection gives esptool valid
+        # streams: they are None in the packaged (windowed) app.
+        output = StringIO()
+        try:
+            with redirect_stdout(output), redirect_stderr(output):
+                import esptool  # slow to import, only needed here
+
+                esptool.main(args)
+        finally:
+            self.__logger.debug("esptool output: %s", output.getvalue())
+
+    def firmware_path(self, firmware_name: str) -> Optional[str]:
+        """Path of the firmware file, or None (after a popup) if it is missing."""
+        binary_file = os.path.join(
+            self.__app_context.get_resource("ayab/firmware"), firmware_name
+        )
+        if not os.path.exists(binary_file) or os.path.getsize(binary_file) <= 0:
+            self.__logger.error("Firmware file not found or empty: %s", binary_file)
+            utils.display_blocking_popup(
+                QCoreApplication.translate(
+                    "Firmware",
+                    "Error flashing firmware: firmware file not found or empty.",
+                ),
+                "error",
+            )
+            return None
+        return binary_file
 
     def generate_command(
         self, base_dir: str, os_name: str, controller_name: str, firmware_name: str
@@ -210,19 +259,8 @@ class FirmwareFlash(QDialog):
                 '"' + self.__app_context.get_resource("ayab/firmware/avrdude_mac") + '"'
             )
 
-        binary_file = os.path.join(
-            self.__app_context.get_resource("ayab/firmware"), firmware_name
-        )
-
-        if not os.path.exists(binary_file) or os.path.getsize(binary_file) <= 0:
-            self.__logger.error("Firmware file not found or empty: %s", binary_file)
-            utils.display_blocking_popup(
-                QCoreApplication.translate(
-                    "Firmware",
-                    "Error flashing firmware: firmware file not found or empty.",
-                ),
-                "error",
-            )
+        binary_file = self.firmware_path(firmware_name)
+        if binary_file is None:
             return None
 
         device = self.device_dict.get(controller_name)

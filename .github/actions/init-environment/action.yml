@@ -64,6 +64,17 @@ runs:
           exit 1
         fi
 
+        # Silver Reed firmware (ESP32-C3 only), from MathKnitting/silverreed-firmware
+        # Pinned release: keep in sync with the version in firmware.json
+        silverreed_tag=v1.11.1
+        silverreed_file=firmware-esp32c3.bin
+        url=https://github.com/MathKnitting/silverreed-firmware/releases/download/$silverreed_tag/$silverreed_file
+        curl --fail --silent --show-error --location -O "$url"
+        if [[ ! -s "$silverreed_file" ]]; then
+          echo "Error: could not download Silver Reed firmware $silverreed_tag"
+          exit 1
+        fi
+
     - name: Set PACKAGE_VERSION
       shell: bash
       run: |

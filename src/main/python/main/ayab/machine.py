@@ -26,6 +26,10 @@ from PySide6.QtWidgets import QComboBox
 class Machine(Enum):
     """Machine configuration class.
 
+    The value of each member is the machine type byte sent in `reqInit` and
+    the index of the machine in the preferences combo box, which is saved in
+    the settings: do not renumber the members, add new ones at the end.
+
     @author Tom Price
     @date   July 2020
     """
@@ -33,6 +37,8 @@ class Machine(Enum):
     KH910_KH950 = 0
     KH900_KH930_KH940_KH965 = 1
     KH270 = 2
+    SK500 = 3
+    SK_OTHER = 4
 
     @property
     # number of needles on machine
@@ -49,3 +55,5 @@ class Machine(Enum):
         box.addItem("KH-910, KH-950i")
         box.addItem("KH-900, KH-930, KH-940, KH-965i")
         box.addItem("KH-270")
+        box.addItem("SK500")
+        box.addItem("SK (other models)")

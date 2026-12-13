@@ -6,6 +6,12 @@
                 "version":"1.0.0",
                 "file":"ayab_monolithic_uno.hex"
             }
+        ],
+        "esp32c3":[
+            {
+                "version":"Silver Reed 1.11.1",
+                "file":"firmware-esp32c3.bin"
+            }
         ]
     }
 }
