@@ -45,61 +45,11 @@ runs:
         echo "python-minor=$(echo '${{steps.py.outputs.python-version}}' | sed -e 's/\.[^.]*$//')" >> $GITHUB_OUTPUT
         echo "python-appimage=python${{steps.py.outputs.python-version}}-cp311-cp311-manylinux_2_28_x86_64.AppImage" >> $GITHUB_OUTPUT
 
-    - name: Get firmware version matching manifest
-      id: firmware
+    # Same as `mise run firmware` and `mise run version <tag>`
+    - name: Download firmwares
       shell: bash
-      run: |
-        firmware_dir=src/main/resources/base/ayab/firmware
-        if [[ ! -d "$firmware_dir" || ! -r "$firmware_dir/manifest.txt" ]]; then
-          echo "Error: firmware directory or manifest.txt not found" >&2
-          exit 1
-        fi
-        # Create machine-specific subdirectories
-        mkdir -p "$firmware_dir/brother"
-        mkdir -p "$firmware_dir/silverreed"
+      run: python scripts/fetch_firmware.py
 
-        # Download Brother firmwares from ayab-firmware
-        manifest=$(<"$firmware_dir/manifest.txt")
-        echo "manifest=$manifest"
-        available=$(curl -s https://github.com/AllYarnsAreBeautiful/ayab-firmware/releases | grep -oE '/tag/[^\"]+' | sed -E 's/\/tag\///')
-        echo "available=$available"
-        match=$(for x in $available; do echo $x; done | grep "^${manifest}\$" | sort -r | head -1)
-        echo "match=$match"
-        if [[ -z "$match" ]]
-        then
-          echo "Error: could not find matching firmware release for manifest" >&2
-          exit 1
-        fi
-
-        # No `cd`: files are written with `-o` so that all paths stay
-        # relative to the repository root
-        firmware_file=ayab_monolithic_uno.hex
-        url=https://github.com/AllYarnsAreBeautiful/ayab-firmware/releases/download/$match/$firmware_file
-        curl --proto '=https' --proto-redir '=https' --retry 3 --fail --silent --show-error --location \
-          -o "$firmware_dir/brother/$firmware_file" "$url"
-        if [[ ! -s "$firmware_dir/brother/$firmware_file" ]]; then
-          echo "Error: could not download Brother firmware release matching manifest" >&2
-          exit 1
-        fi
-
-        # Download Silverreed firmwares from MathKnitting/silverreed-firmware
-        # Pinned release: keep in sync with the versions in firmware.json
-        silverreed_tag=v1.14.3
-
-        # Silverreed is only supported on the ESP32-C3
-        silverreed_firmware=firmware-esp32c3.bin
-        silverreed_url=https://github.com/MathKnitting/silverreed-firmware/releases/download/$silverreed_tag/$silverreed_firmware
-        curl --proto '=https' --proto-redir '=https' --retry 3 --fail --silent --show-error --location \
-          -o "$firmware_dir/silverreed/$silverreed_firmware" "$silverreed_url"
-        if [[ ! -s "$firmware_dir/silverreed/$silverreed_firmware" ]]; then
-          echo "Error: could not download Silverreed firmware: $silverreed_firmware" >&2
-          exit 1
-        fi
-
-    - name: Set PACKAGE_VERSION
+    - name: Set package version
       shell: bash
-      run: |
-        echo ${{ steps.vars.outputs.tag }} > src/main/resources/base/ayab/package_version
-        # remove suffix from semver tag, as fbs does not support them
-        version_without_suffix=$(echo ${{ steps.vars.outputs.tag }} | sed -E 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*$/\1/')
-        sed -i.bak -e "s/PACKAGE_VERSION/$version_without_suffix/" src/build/settings/base.json
+      run: python scripts/set_version.py '${{ steps.vars.outputs.tag }}'

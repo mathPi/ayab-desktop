@@ -50,6 +50,19 @@ outputs = [
     "src/main/resources/base/ayab/translations/*.qm",
 ]
 
+[tasks.firmware]
+description = "Download the firmwares listed in firmware.json (Brother, Silverreed)"
+run = "python scripts/fetch_firmware.py"
+sources = ["scripts/fetch_firmware.py", "src/main/resources/base/ayab/firmware/firmware.json"]
+outputs = [
+    "src/main/resources/base/ayab/firmware/brother/*",
+    "src/main/resources/base/ayab/firmware/silverreed/*",
+]
+
+[tasks.version]
+description = "Stamp the version (argument, or `git describe --tags`) into package_version and base.json (CI)"
+run = "python scripts/set_version.py"
+
 [tasks.setup]
 description = "Set up the development environment (submodules, .venv, generated files, git hooks)"
 depends = ["generate"] # generate depends on sync
