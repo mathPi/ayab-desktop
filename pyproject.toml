@@ -1,7 +1,7 @@
 [project]
 name = "ayab"
 # The released version is derived from the git tag by CI
-# (see .github/actions/init-environment), not from this field.
+# (`mise run version`, see build-multi-os.yml), not from this field.
 version = "0.0.0"
 description = "All Yarns Are Beautiful - desktop software for AYAB knitting machines"
 readme = "README.md"

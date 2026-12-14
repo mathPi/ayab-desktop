@@ -39,5 +39,3 @@ patterns/
 *.swp
 # work in progress
 .github/workflows/wip/
-# Exported from uv.lock by CI (.github/actions/init-environment)
-requirements.build.txt

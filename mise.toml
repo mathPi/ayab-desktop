@@ -99,9 +99,14 @@ run = "uv run mypy src/main/python/main"
 description = "Everything the Python Tests workflow checks"
 depends = ["lint", "test", "typecheck"]
 
-# Build tasks: no `depends`, so that CI can insert its own steps between them
-# (e.g. removing the Qt OpenSSL backend on Windows, signing on macOS).
-# Locally, `mise run build` chains them.
+# Build tasks: no `depends` between prepare, freeze and installer, so that CI
+# can insert its own steps between them (e.g. removing the Qt OpenSSL backend
+# on Windows, signing on macOS). Locally, `mise run build` chains them.
+# The build workflow also stamps the version first (`mise run version <tag>`).
+
+[tasks."build:prepare"]
+description = "Install the dependencies, download the firmwares and generate the UI files"
+depends = ["sync", "firmware", "generate"]
 
 [tasks."build:freeze"]
 description = "Freeze the application with fbs/PyInstaller (output in target/)"
@@ -112,9 +117,9 @@ description = "Create the installer (Windows: NSIS .exe, macOS: .dmg) from the f
 run = "uv run fbs installer"
 
 [tasks.build]
-description = "Generate UI files, freeze the app and create the installer"
+description = "Prepare, freeze the app and create the installer"
 run = [
-    "mise run generate",
+    "mise run build:prepare",
     "mise run build:freeze",
     "mise run build:installer",
 ]

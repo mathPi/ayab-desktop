@@ -1,11 +1,13 @@
 # This workflow builds the AYAB release packages
 # for Windows, Mac OSX, and Ubuntu/Debian Linux.
 #
-# The build starts when a version tag is pushed.
-# Release assets are also uploaded as workflow
-# artifacts, so that they are still available
-# for test releases after the release and its
-# tag have been deleted.
+# Every push builds the packages, uploaded as workflow artifacts (so that
+# they are still available for test releases after the release and its tag
+# have been deleted). When a version tag is pushed, the `release` job attaches
+# them to a draft GitHub release, once all the builds have succeeded.
+#
+# The steps are mise tasks (see mise.toml) wherever possible: Python and uv
+# come from mise.toml, the dependencies from uv.lock.
 #
 # Script adapted from https://github.com/trappitsch/fbs-release-github-actions
 #
@@ -15,53 +17,72 @@
 name: Build
 on: [push, pull_request]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Never cancel a tag build: it may be creating a release
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
 env:
-  PYTHON_VERSION: 3.11.9
+  # Only the application dependencies and the `build` group (no dev tools)
+  UV_NO_DEV: "1"
 
 jobs:
+  vars:
+    name: Compute the build variables
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+      do-release: ${{ steps.vars.outputs.do-release }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # necessary for `git describe`
+          persist-credentials: false
+
+      - name: Set variables
+        id: vars
+        run: |
+          echo "tag=$(git describe --tags)" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" =~ ^refs/tags/v?[0-9]+\.[0-9]+\.[0-9]+-?[-a-zA-Z0-9]*$ ]]; then
+            echo "do-release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-windows:
     name: Create and upload Windows build
+    needs: vars
     runs-on: windows-2022
+    env:
+      TAG: ${{ needs.vars.outputs.tag }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          fetch-depth: 0 # necessary for `git describe`
           persist-credentials: false
 
-      - name: Initialize common build environment
-        uses: ./.github/actions/init-environment
-        id: vars
-
-      - name: Install dependencies
-        shell: pwsh
+      - name: Install system dependencies
         run: |
           choco install vcredist2010 # fixes dependency on msvcr100.dll
           choco install vcredist2012 # fixes dependency on msvcr110.dll
-          python -m pip install -r requirements.build.txt
 
-      - name: Convert UI and translation files
-        run: |
-          python scripts/generate.py
+      - name: Install Python and uv with mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+
+      - name: Set the package version
+        run: mise run version "$env:TAG"
+
+      - name: Install dependencies, download firmwares, generate UI files
+        run: mise run build:prepare
 
       - name: Remove unneeded files
         shell: bash
         run: |
           rm src/main/python/main/ayab/*_gui.ui
           rm src/main/python/main/ayab/ayab_logo_rc.qrc
-
-      - name: Change line endings to CRLF
-        shell: bash
-        run: |
-          for f in $(ls /main/python/main/ayab/*_gui.py)
-          do
-            unix2dos $f
-          done
-          for f in $(ls /main/python/main/ayab/engine/*_gui.py)
-          do
-            unix2dos $f
-          done
 
       # The OpenSSL-based backend for QtNetwork requires the OpenSSL dynamic
       # libraries but they are not packaged with Qt or PySide. Pyinstaller
@@ -75,102 +96,98 @@ jobs:
       # https://doc.qt.io/qt-6/ssl.html#considerations-while-packaging-your-application
       - name: Remove OpenSSL QtNetwork backend
         shell: bash
-        run: |
-          find "$(python -c 'import PySide6;print(PySide6.__path__[0])')" -iname qopensslbackend.dll -delete
+        run: find .venv -iname qopensslbackend.dll -print -delete
 
       - name: Build app
-        shell: pwsh
-        run: python -m fbs freeze
+        run: mise run build:freeze
 
       - name: Create installer
-        shell: pwsh
         run: |
-          python -m fbs installer
-          Move-Item -Path target\AYABSetup.exe -Destination target\AYAB-${{ steps.vars.outputs.tag }}.exe
-
-      - name: Attach installer to release
-        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
-        if: steps.vars.outputs.do-release == 'true'
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ steps.vars.outputs.tag }}
-          commit: ${{ steps.vars.outputs.sha }}
-          # Default to draft and prerelease to let a human check the release before it goes live
-          draft: true
-          prerelease: false
-          allowUpdates: true
-          artifacts: target/AYAB-${{ steps.vars.outputs.tag }}.exe
-          artifactContentType: application/exe
-          replacesArtifacts: true
-          # Avoid overwriting a release that may have been manually edited
-          omitNameDuringUpdate: true
-          omitBodyDuringUpdate: true
-          omitDraftDuringUpdate: true
-          omitPrereleaseDuringUpdate: true
+          mise run build:installer
+          Move-Item -Path target\AYABSetup.exe -Destination "target\AYAB-$env:TAG.exe"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: AYAB-${{ steps.vars.outputs.tag }}.exe
-          path: target/AYAB-${{ steps.vars.outputs.tag }}.exe
+          name: AYAB-${{ env.TAG }}.exe
+          path: target/AYAB-${{ env.TAG }}.exe
 
   build-macos:
     name: Create and upload Mac OSX build
+    needs: vars
     runs-on: macos-15
     env:
+      TAG: ${{ needs.vars.outputs.tag }}
+      DO_RELEASE: ${{ needs.vars.outputs.do-release }}
       APPLE_CERTIFICATE_NAME: ${{ secrets.APPLE_CERTIFICATE_NAME }}
       APPLE_STORE_CONNECT_KEY_ID: ${{ secrets.APPLE_STORE_CONNECT_KEY_ID }}
+      # The app is universal2 (see mac.json), which needs a universal2 Python:
+      # the python.org build installed by setup-python, not the one of mise
+      PYTHON_VERSION: 3.11.9 # the last 3.11 with a python.org installer
+      MISE_DISABLE_TOOLS: python
+      UV_PYTHON: 3.11.9
+      # charset-normalizer 3 has no universal2 wheel: build it from source
+      UV_NO_BINARY_PACKAGE: charset-normalizer
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          fetch-depth: 0 # necessary for `git describe`
           persist-credentials: false
 
-      - name: Initialize common build environment
-        uses: ./.github/actions/init-environment
-        id: vars
+      - name: Set up universal2 Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Install dependencies
+      - name: Install uv with mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+
+      - name: Set the package version
+        run: mise run version "$TAG"
+
+      - name: Install dependencies, download firmwares, generate UI files
+        run: mise run build:prepare
+
+      # The wheels installed by uv are arm64 only: replace those with native
+      # code by universal2 wheels, published as such or fused from the x86_64
+      # and arm64 wheels. Versions are taken from uv.lock.
+      - name: Install universal2 native dependencies
         run: |
-          mkdir tmp-wheel/
-          python -m pip install delocate==0.11.0
+          requirements="$RUNNER_TEMP/requirements.txt"
+          wheels="$RUNNER_TEMP/wheels"
+          mkdir -p "$wheels"
+          uv export --frozen --no-hashes --no-annotate -o "$requirements"
 
-          python -m pip download --only-binary=:all: --platform macosx_10_10_x86_64 "$(grep -i "^pillow==" requirements.build.txt)"
-          python -m pip download --only-binary=:all: --platform macosx_11_0_arm64 "$(grep -i "^pillow==" requirements.build.txt)"
-          delocate-fuse Pillow*arm* Pillow*x86* -w tmp-wheel/
+          pin() { grep -i "^$1==" "$requirements"; }
+          download() { # requirement platform destination
+            "$pythonLocation/bin/python" -m pip download --no-deps \
+              --only-binary=:all: --platform "$2" --dest "$3" "$1"
+          }
+          universal2() { # package platform
+            download "$(pin "$1")" "$2" "$wheels"
+          }
+          fuse() { # package x86_64-platform
+            local tmp
+            tmp=$(mktemp -d)
+            download "$(pin "$1")" "$2" "$tmp"
+            download "$(pin "$1")" macosx_11_0_arm64 "$tmp"
+            uvx --from delocate==0.11.0 delocate-fuse \
+              "$tmp"/*arm64*.whl "$tmp"/*x86_64*.whl -w "$wheels"
+          }
 
-          python -m pip download --only-binary=:all: --platform macosx_10_9_x86_64 "$(grep simpleaudio requirements.build.txt)"
-          python -m pip download --only-binary=:all: --platform macosx_11_0_arm64 "$(grep simpleaudio requirements.build.txt)"
-          delocate-fuse simpleaudio*arm* simpleaudio*x86* -w tmp-wheel/
+          fuse pillow macosx_10_10_x86_64
+          fuse simpleaudio-patched macosx_10_9_x86_64
+          universal2 bitarray macosx_10_9_universal2
+          fuse zeroconf macosx_10_9_x86_64
+          universal2 websockets macosx_10_9_universal2
+          # Native dependencies of esptool (pinned in pyproject.toml)
+          universal2 cryptography macosx_10_9_universal2
+          fuse cffi macosx_10_15_x86_64
+          fuse pyyaml macosx_10_15_x86_64
 
-          python -m pip download --dest tmp-wheel/ --only-binary=:all: --platform=macosx_10_9_universal2 "$(grep bitarray requirements.build.txt)"
-
-          python -m pip download --only-binary=:all: --platform macosx_10_9_x86_64 "$(grep zeroconf requirements.build.txt)"
-          python -m pip download --only-binary=:all: --platform macosx_11_0_arm64 "$(grep zeroconf requirements.build.txt)"
-          delocate-fuse zeroconf*arm* zeroconf*x86* -w tmp-wheel/
-
-          python -m pip download --dest tmp-wheel/ --only-binary=:all: --platform=macosx_10_9_universal2 "$(grep websockets requirements.build.txt)"
-
-          # Native dependencies of esptool (pinned in pyproject.toml). `--no-deps`:
-          # cryptography depends on cffi, which has no universal2 wheel and is fused separately.
-          python -m pip download --no-deps --dest tmp-wheel/ --only-binary=:all: --platform=macosx_10_9_universal2 "$(grep -i "^cryptography==" requirements.build.txt)"
-
-          python -m pip download --no-deps --only-binary=:all: --platform macosx_10_15_x86_64 "$(grep -i "^cffi==" requirements.build.txt)"
-          python -m pip download --no-deps --only-binary=:all: --platform macosx_11_0_arm64 "$(grep -i "^cffi==" requirements.build.txt)"
-          delocate-fuse cffi*arm* cffi*x86* -w tmp-wheel/
-
-          python -m pip download --no-deps --only-binary=:all: --platform macosx_10_15_x86_64 "$(grep -i "^pyyaml==" requirements.build.txt)"
-          python -m pip download --no-deps --only-binary=:all: --platform macosx_11_0_arm64 "$(grep -i "^pyyaml==" requirements.build.txt)"
-          delocate-fuse pyyaml*arm* pyyaml*x86* -w tmp-wheel/
-
-          python -m pip install tmp-wheel/*.whl
-
-          python -m pip install --no-binary charset_normalizer -r requirements.build.txt
-
-      - name: Convert UI and translation files
-        run: |
-          python scripts/generate.py
+          uv pip install --reinstall --no-deps "$wheels"/*.whl
+          # From now on, `uv run` must not put the arm64 wheels back
+          echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"
 
       - name: Remove unneeded files
         run: |
@@ -185,11 +202,9 @@ jobs:
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
       - name: Build app
-        run: |
-          python -m fbs freeze
+        run: mise run build:freeze
 
       - name: Sign app
-        shell: bash
         run: |
           # - If an actual certificate is not available, we default the identity to "-" to enable
           #   ad-hoc signing, and disable the hardened runtime.
@@ -207,19 +222,19 @@ jobs:
       - name: Create disk image
         id: diskimage
         run: |
-          python -m fbs installer
-          mv target/AYAB.dmg target/AYAB-${{ steps.vars.outputs.tag }}.dmg
-          echo 'name=AYAB-${{ steps.vars.outputs.tag }}.dmg' >> "$GITHUB_OUTPUT"
-          echo 'path=target/AYAB-${{ steps.vars.outputs.tag }}.dmg' >> "$GITHUB_OUTPUT"
+          mise run build:installer
+          mv target/AYAB.dmg "target/AYAB-$TAG.dmg"
+          echo "name=AYAB-$TAG.dmg" >> "$GITHUB_OUTPUT"
+          echo "path=target/AYAB-$TAG.dmg" >> "$GITHUB_OUTPUT"
 
       - name: Sign disk image
-        if: steps.vars.outputs.do-release == 'true' && env.APPLE_CERTIFICATE_NAME
+        if: env.DO_RELEASE == 'true' && env.APPLE_CERTIFICATE_NAME
         run: |
           codesign -s "$APPLE_CERTIFICATE_NAME" --force --all-architectures --timestamp \
             '${{ steps.diskimage.outputs.path }}'
 
       - name: Submit disk image for notarization
-        if: steps.vars.outputs.do-release == 'true' && env.APPLE_STORE_CONNECT_KEY_ID
+        if: env.DO_RELEASE == 'true' && env.APPLE_STORE_CONNECT_KEY_ID
         env:
           APPLE_STORE_CONNECT_ISSUER: ${{ secrets.APPLE_STORE_CONNECT_ISSUER }}
           APPLE_STORE_CONNECT_KEY_BASE64: ${{ secrets.APPLE_STORE_CONNECT_KEY_BASE64 }}
@@ -240,61 +255,39 @@ jobs:
           name: ${{ steps.diskimage.outputs.name }}
           path: ${{ steps.diskimage.outputs.path }}
 
-      - name: Attach disk image to release
-        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
-        if: steps.vars.outputs.do-release == 'true'
-        with:
-          tag: ${{ steps.vars.outputs.tag }}
-          # Default to draft and prerelease to let a human check the release before it goes live
-          draft: true
-          prerelease: false
-          allowUpdates: true
-          artifacts: ${{ steps.diskimage.outputs.path }}
-          artifactContentType: application/dmg
-          replacesArtifacts: true
-          # Avoid overwriting a release that may have been manually edited
-          omitNameDuringUpdate: true
-          omitBodyDuringUpdate: true
-          omitDraftDuringUpdate: true
-          omitPrereleaseDuringUpdate: true
-
   # see https://github.com/AppImage/AppImageKit/wiki/Bundling-Python-apps
   build-appimage:
     name: Create and upload Linux AppImage release
+    needs: vars
     runs-on: ubuntu-22.04
     env:
-      # Using a specific Python version for Linux builds due to
-      # python-appimage availability (we can't use the same version
-      # for other platforms because there's no official binary for
-      # 3.11 after 3.11.9)
-      PYTHON_VERSION: 3.11.16
+      TAG: ${{ needs.vars.outputs.tag }}
     steps:
       - name: Checkout repo into AppDir
         uses: actions/checkout@v7
         with:
           submodules: recursive
-          fetch-depth: 0 # necessary for `git describe`
           persist-credentials: false
 
-      - name: Initialize common build environment
-        uses: ./.github/actions/init-environment
-        id: vars
-
-      - name: Install Python modules
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y avrdude libasound2-dev
-          python -m pip install -r requirements.build.txt
+          sudo apt-get install -y libasound2-dev
 
-      - name: Convert UI and translation files
-        run: |
-          python scripts/generate.py
+      - name: Install Python and uv with mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+
+      - name: Set the package version
+        run: mise run version "$TAG"
+
+      - name: Install dependencies, download firmwares, generate UI files
+        run: mise run build:prepare
 
       - name: Relocate
         run: |
           mkdir git
           shopt -s extglob dotglob
-          cp -r !(git) git
+          cp -r !(git|.venv) git
           shopt -u dotglob
 
       # Pinning python-appimage to avoid surprise changes
@@ -302,29 +295,21 @@ jobs:
       # get it to output an AppImage including the expected
       # Python version.
       - name: Build AppImage of Python designed for manylinux
-        run: |
-          python -m pip install --only-binary :all: python-appimage==1.4.6
-          python -m python_appimage build manylinux 2_28_x86_64:2026.09.14-1 cp311-cp311
+        run: uvx --from python-appimage==1.4.6 python-appimage build manylinux 2_28_x86_64:2026.09.14-1 cp311-cp311
 
       - name: Extract the AppImage
         run: |
-          chmod +x ${{steps.vars.outputs.python-appimage}}
-          ./${{steps.vars.outputs.python-appimage}} --appimage-extract
+          chmod +x python3.11*-cp311-cp311-manylinux_2_28_x86_64.AppImage
+          ./python3.11*-cp311-cp311-manylinux_2_28_x86_64.AppImage --appimage-extract
 
       - name: Move repo
         run: mv git/* squashfs-root
 
       - name: Install dependencies
         run: |
+          uv export --frozen --no-hashes --no-annotate -o "$RUNNER_TEMP/requirements.txt"
           cd squashfs-root
-          sudo apt-get update
-          sudo apt-get install -y avrdude libasound2-dev
-          ./AppRun -m pip install -r requirements.build.txt
-
-      - name: Add AppDir subdirectories to PATH
-        run: |
-          echo "usr/bin" >> $GITHUB_PATH
-          echo "opt/${{steps.vars.outputs.python-minor}}/bin" >> $GITHUB_PATH
+          ./AppRun -m pip install -r "$RUNNER_TEMP/requirements.txt"
 
       - name: Remove unneeded files
         run: |
@@ -371,31 +356,42 @@ jobs:
           chmod +x appimagetool-*-x86_64.AppImage
           chmod 755 squashfs-root
           sudo apt install appstream
-          VERSION=${{steps.vars.outputs.tag}} ./appimagetool-*-x86_64.AppImage squashfs-root/
+          VERSION="$TAG" ./appimagetool-*-x86_64.AppImage squashfs-root/
           sudo apt remove appstream
-          mv ayab-${{ steps.vars.outputs.tag }}-x86_64.AppImage AYAB-${{ steps.vars.outputs.tag }}-x86_64.AppImage
+          mv "ayab-$TAG-x86_64.AppImage" "AYAB-$TAG-x86_64.AppImage"
 
-      - name: Attach AppImage to release
-        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
-        if: steps.vars.outputs.do-release == 'true'
+      - uses: actions/upload-artifact@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ steps.vars.outputs.tag }}
-          commit: ${{ steps.vars.outputs.sha }}
-          allowUpdates: true
-          artifacts: AYAB-${{ steps.vars.outputs.tag }}-x86_64.AppImage
-          artifactContentType: application/AppImage
-          replacesArtifacts: true
+          name: AYAB-${{ env.TAG }}-x86_64.AppImage
+          path: AYAB-${{ env.TAG }}-x86_64.AppImage
+
+  release:
+    name: Attach the packages to a draft release
+    needs: [vars, build-windows, build-macos, build-appimage]
+    if: needs.vars.outputs.do-release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Attach the packages to the release
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
+        with:
+          tag: ${{ needs.vars.outputs.tag }}
+          commit: ${{ github.sha }}
           # Default to draft and prerelease to let a human check the release before it goes live
           draft: true
           prerelease: false
+          allowUpdates: true
+          artifacts: dist/*
+          replacesArtifacts: true
           # Avoid overwriting a release that may have been manually edited
           omitNameDuringUpdate: true
           omitBodyDuringUpdate: true
           omitDraftDuringUpdate: true
           omitPrereleaseDuringUpdate: true
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: AYAB-${{ steps.vars.outputs.tag }}-x86_64.AppImage
-          path: AYAB-${{ steps.vars.outputs.tag }}-x86_64.AppImage
