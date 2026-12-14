@@ -15,7 +15,16 @@ for websocket communication.
 class WebsocketSerial:
     def __init__(self, uri: str, timeout: float | None):
         try:
-            self._ws = websockets.sync.client.connect(uri)
+            self._ws = websockets.sync.client.connect(
+                uri,
+                # Notice a board that went away (powered off, out of WiFi
+                # range) within ~10 s rather than ~40 s with the defaults
+                ping_interval=5,
+                ping_timeout=5,
+                # Do not wait long for the closing handshake of a board that
+                # may be gone
+                close_timeout=1,
+            )
         except Exception as e:
             raise ConnectionError(f"Failed to connect to websocket {uri}: {e}") from e
         self._timeout = timeout
@@ -38,8 +47,12 @@ class WebsocketSerial:
                     data = self._ws.recv(self._timeout)
                     if isinstance(data, bytes):
                         self._rxbuffer += data
-                except (TimeoutError, websockets.exceptions.ConnectionClosed):
+                except TimeoutError:
                     break
+                except websockets.exceptions.ConnectionClosed:
+                    if self._rxbuffer:
+                        break  # return what was received before
+                    raise ConnectionError("WebSocket connection is closed") from None
 
             data = self._rxbuffer[0:size]
             self._rxbuffer = self._rxbuffer[size:]

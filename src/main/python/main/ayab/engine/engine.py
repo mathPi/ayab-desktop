@@ -27,11 +27,12 @@ from PySide6.QtWidgets import QDockWidget
 from wakepy import keep
 
 from .. import utils
+from .communication import ConnectionLostError
 from .engine_fsm import Operation, State
 from .pattern import Pattern
 from .options import OptionsTab
 from .status import Status, StatusTab
-from .output import FeedbackHandler
+from .output import FeedbackHandler, Output
 from .dock_gui import Ui_Dock
 from typing import TYPE_CHECKING, Literal, Optional, cast
 from ..signal_sender import SignalSender
@@ -217,34 +218,42 @@ class Engine(SignalSender, QDockWidget):
         self.config.portname = self.__read_portname()
         self.control.start(self.pattern, self.config, operation)
 
-        with keep.presenting(on_fail="pass"):
-            while True:
-                # continue operating
-                # typically each step involves some communication with the device
-                output = self.control.operate(operation)
-                if output != self.control.notification:
-                    self.__feedback.handle(output)
-                    self.control.notification = output
-                if operation == Operation.KNIT:
-                    self.__handle_status()
-                if self.__canceled or self.control.state == State.FINISHED:
-                    break
-
-            self.control.stop()
-
+        try:
+            with keep.presenting(on_fail="pass"):
+                self.__operate(operation)
+        except ConnectionLostError as e:
+            self.__logger.error(f"Connection to the machine lost: {e}")
+            self.control.state = State.FINISHED
+            self.__feedback.handle(Output.ERROR_CONNECTION_LOST)
+            self.control.notification = Output.ERROR_CONNECTION_LOST
+        else:
             if operation == Operation.KNIT:
                 if self.__canceled:
                     self.emit_notification("Knitting canceled.")
                     self.__logger.info("Knitting canceled.")
                 else:
-                    # operation == Operation.TEST:
                     self.__logger.info("Finished knitting.")
             else:
                 # TODO: provide translations for these messages
                 self.__logger.info("Finished testing.")
-
+        finally:
+            # Whatever happened, release the port and give the UI back
+            self.control.stop()
             # send signal to finish operation
             self.emit_operation_finisher(operation)
+
+    def __operate(self, operation: Operation) -> None:
+        while True:
+            # continue operating
+            # typically each step involves some communication with the device
+            output = self.control.operate(operation)
+            if output != self.control.notification:
+                self.__feedback.handle(output)
+                self.control.notification = output
+            if operation == Operation.KNIT:
+                self.__handle_status()
+            if self.__canceled or self.control.state == State.FINISHED:
+                break
 
     def __handle_status(self) -> None:
         if self.status.active:

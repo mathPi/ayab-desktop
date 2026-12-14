@@ -170,6 +170,8 @@ class GuiMain(QMainWindow):
         else:
             # operation = Operation.TEST:
             self.test_thread.wait()
+            # still open if the test ended on its own (connection lost)
+            self.hw_test.operation_finished()
         self.ui.filename_lineedit.setEnabled(True)
         self.ui.open_image_file_button.setEnabled(True)
         self.menu.setEnabled(True)
@@ -205,6 +207,7 @@ class GuiMain(QMainWindow):
                 "AYAB",
                 QCoreApplication.translate(
                     "MenuBar",
-                    "Unable to open the AYAB manual in your web browser. Please visit "
-                ) + utils.ayab_manual_url(),
+                    "Unable to open the AYAB manual in your web browser. Please visit ",
+                )
+                + utils.ayab_manual_url(),
             )

@@ -32,7 +32,7 @@ from PySide6.QtCore import QTimer
 
 # from .cmd_buttons import CmdButtons
 from .engine.engine_fsm import State
-from .engine.communication import Token
+from .engine.communication import ConnectionLostError, Token
 from .engine.hw_test_communication_mock import HardwareTestCommunicationMock
 from typing import TYPE_CHECKING
 
@@ -133,10 +133,16 @@ class HardwareTestDialog(QDialog):
 
     def reject(self):
         # send quitCmd
-        payload = bytearray()
-        token = Token.quitCmd.value
-        payload.append(token)
-        self.__control.com.write_API6(payload)
+        self.__send(bytearray([Token.quitCmd.value]))
+        self.__close()
+
+    def operation_finished(self) -> None:
+        """Close the dialog if the test ended without the user quitting it,
+        e.g. because the connection to the machine was lost (#747)."""
+        if self.isVisible():
+            self.__close()
+
+    def __close(self) -> None:
         self.__control.state = State.FINISHED
         # reset dialog
         self._autoRead_button.setChecked(False)
@@ -144,6 +150,14 @@ class HardwareTestDialog(QDialog):
         for s in range(16):
             self.__solenoid[s].setChecked(False)
         self.hide()
+
+    def __send(self, payload: bytearray) -> None:
+        try:
+            self.__control.com.write_API6(payload)
+        except ConnectionLostError as e:
+            # The engine thread notices it as well: it ends the test, reports
+            # the error and closes this dialog.
+            self.output(f"\n! Connection lost: {e}\n")
 
     def __button_pushed(self, widget: QPushButton, button: str) -> None:
         if button == "quit":
@@ -159,7 +173,7 @@ class HardwareTestDialog(QDialog):
                 token = getattr(Token, button + "Cmd").value
                 payload.append(token)
                 self.output("\n> " + button + "\n")
-            self.__control.com.write_API6(payload)
+            self.__send(payload)
 
     def __set_solenoid(self, idx: int) -> None:
         val = self.__solenoid[idx].isChecked()
@@ -168,4 +182,4 @@ class HardwareTestDialog(QDialog):
         payload.append(Token.setSingleCmd.value)
         payload.append(idx)
         payload.append(val)
-        self.__control.com.write_API6(payload)
+        self.__send(payload)

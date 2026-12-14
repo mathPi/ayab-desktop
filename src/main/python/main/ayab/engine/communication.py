@@ -66,6 +66,11 @@ class Token(Enum):
     slipFrameEnd = 0xC0
 
 
+class ConnectionLostError(Exception):
+    """The device went away: USB cable unplugged, board reset or powered off,
+    WiFi connection lost..."""
+
+
 class Communication(object):
     """Class Handling the serial communication protocol."""
 
@@ -107,17 +112,39 @@ class Communication(object):
 
     def close_serial(self) -> None:
         """Close the serial port."""
-        if self.__ser is not None and self.__ser.is_open is True:
-            try:
+        if self.__ser is None:
+            return
+        try:
+            if self.__ser.is_open:
                 self.__ser.close()
-                del self.__ser
-                self.__ser = None
                 self.logger.info("Closing serial port successful.")
-            except Exception:
-                self.logger.warning(
-                    "Closing serial port failed. \
-                                      Was it ever open?"
-                )
+        except Exception:
+            self.logger.warning("Closing serial port failed.", exc_info=True)
+        finally:
+            # Drop the port even if closing it failed (e.g. the device was
+            # unplugged): it cannot be used anymore.
+            self.__ser = None
+
+    def __read(self, size: int) -> bytes:
+        assert self.__ser is not None
+        try:
+            return self.__ser.read(size)
+        except OSError as e:  # serial.SerialException is an OSError
+            raise ConnectionLostError(str(e)) from e
+
+    def __in_waiting(self) -> int:
+        assert self.__ser is not None
+        try:
+            return self.__ser.in_waiting
+        except OSError as e:
+            raise ConnectionLostError(str(e)) from e
+
+    def __write(self, data: bytes) -> None:
+        assert self.__ser is not None
+        try:
+            self.__ser.write(data)
+        except OSError as e:  # includes the ConnectionError of WebsocketSerial
+            raise ConnectionLostError(str(e)) from e
 
     # NB this method must be the same for all API versions
     def req_info(self) -> None:
@@ -125,14 +152,14 @@ class Communication(object):
         if self.__ser is None:
             return
         data = self.__driver.send(bytes([Token.reqInfo.value]))
-        self.__ser.write(data)
+        self.__write(data)
 
     def req_test_API6(self) -> None:
         """Send a request for testing to the device."""
         if self.__ser is None:
             return
         data = self.__driver.send(bytes([Token.reqTest.value]))
-        self.__ser.write(data)
+        self.__write(data)
 
     def req_start_API6(
         self,
@@ -153,7 +180,7 @@ class Communication(object):
         hash = add_crc(hash, data)
         data.append(hash)
         data = self.__driver.send(bytes(data))
-        self.__ser.write(data)
+        self.__write(data)
 
     def req_init_API6(self, machine: Machine) -> None:
         """Send a start message to the device."""
@@ -166,7 +193,7 @@ class Communication(object):
         hash = add_crc(hash, data)
         data.append(hash)
         data = self.__driver.send(bytes(data))
-        self.__ser.write(data)
+        self.__write(data)
 
     def cnf_line_API6(
         self, line_number: int, color: int, flags: int, line_data: bytes
@@ -197,7 +224,7 @@ class Communication(object):
         hash = add_crc(hash, data)
         data.append(hash)
         data = self.__driver.send(bytes(data))
-        self.__ser.write(data)
+        self.__write(data)
 
     def update_API6(self) -> tuple[bytes | None, Token, int]:
         """Read data from serial and parse as SLIP packet."""
@@ -230,11 +257,12 @@ class Communication(object):
             # This will block until the timeout configured in the Serial constructor
             # if no data is available (to avoid busy-waiting), but return as soon as
             # a single byte is available to read.
-            data = self.__ser.read(1)
+            data = self.__read(1)
 
             # More bytes may have become available simultaneously: grab them now.
-            if self.__ser.in_waiting > 0:
-                data = data + self.__ser.read(self.__ser.in_waiting)
+            in_waiting = self.__in_waiting()
+            if in_waiting > 0:
+                data = data + self.__read(in_waiting)
 
             # Send everything we received to the SLIP decoder and enqueue any messages
             # it extracted from the data so far.
@@ -251,7 +279,7 @@ class Communication(object):
         if self.__ser is None:
             return
         data = self.__driver.send(bytes(msg))
-        self.__ser.write(data)
+        self.__write(data)
 
 
 # CRC algorithm after Maxim/Dallas

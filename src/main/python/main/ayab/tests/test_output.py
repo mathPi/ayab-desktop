@@ -23,7 +23,12 @@ import os
 import unittest
 from unittest.mock import Mock
 
-from ..engine.output import WAIT_FOR_INIT_MESSAGES, FeedbackHandler, Output
+from ..engine.output import (
+    CONNECTION_LOST_MESSAGE,
+    WAIT_FOR_INIT_MESSAGES,
+    FeedbackHandler,
+    Output,
+)
 from ..machine import Brand, Machine
 
 TRANSLATIONS = os.path.join(
@@ -63,9 +68,24 @@ class TestFeedbackHandler(unittest.TestCase):
         self.feedback.handle(Output.WAIT_FOR_INIT)
         assert "KC-I" not in self.notification()
 
-    def test_wait_for_init_messages_are_in_translations(self):
+    def translation_sources(self) -> set[tuple[str, str]]:
         with open(TRANSLATIONS, encoding="utf-8", newline="") as tsv:
             rows = csv.reader(tsv, delimiter="\t", quoting=csv.QUOTE_NONE)
-            sources = {(row[0], row[1]) for row in rows if len(row) > 1}
+            return {(row[0], row[1]) for row in rows if len(row) > 1}
+
+    def test_wait_for_init_messages_are_in_translations(self):
+        sources = self.translation_sources()
         for message in WAIT_FOR_INIT_MESSAGES.values():
             assert ("Notifications", message) in sources
+
+    def test_connection_lost_shows_an_error_popup(self):
+        self.feedback.handle(Output.ERROR_CONNECTION_LOST)
+        popup = self.parent.signal_receiver.popup_displayer.emit
+        text, message_type = popup.call_args.args
+        assert text == CONNECTION_LOST_MESSAGE
+        assert message_type == "error"
+
+    def test_connection_lost_messages_are_in_translations(self):
+        sources = self.translation_sources()
+        assert ("Notifications", CONNECTION_LOST_MESSAGE) in sources
+        assert ("Notifications", "Connection to the machine lost.") in sources

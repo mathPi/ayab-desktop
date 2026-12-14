@@ -20,9 +20,17 @@
 
 import serial
 import unittest
-from mock import patch
+from mock import Mock, patch
 
-from ..engine.communication import Communication, Token, add_crc
+import websockets.exceptions
+
+from ..engine.communication import (
+    Communication,
+    ConnectionLostError,
+    Token,
+    add_crc,
+)
+from ..engine.websocketserial import WebsocketSerial
 from ..machine import Machine
 
 
@@ -130,3 +138,71 @@ class TestCommunication(unittest.TestCase):
         byte_array.extend(bytes([crc8, Token.slipFrameEnd.value]))
         bytes_read = self.dummy_serial.read(len(byte_array))
         assert bytes_read == byte_array
+
+
+class TestConnectionLost(unittest.TestCase):
+    """The device goes away (#747): errors must surface as ConnectionLostError."""
+
+    def setUp(self):
+        self.serial = Mock(spec=serial.Serial)
+        self.serial.is_open = True
+        self.serial.in_waiting = 0
+        self.comm = Communication(self.serial)
+
+    def test_read_error(self):
+        self.serial.read.side_effect = serial.SerialException(
+            "device reports readiness to read but returned no data"
+        )
+        with self.assertRaises(ConnectionLostError):
+            self.comm.update_API6()
+
+    def test_os_error_on_read(self):
+        self.serial.read.side_effect = OSError(6, "Device not configured")
+        with self.assertRaises(ConnectionLostError):
+            self.comm.update_API6()
+
+    def test_write_error(self):
+        self.serial.write.side_effect = serial.SerialException("write failed")
+        with self.assertRaises(ConnectionLostError):
+            self.comm.req_info()
+
+    def test_websocket_write_error(self):
+        self.serial.write.side_effect = ConnectionError("WebSocket is closed")
+        with self.assertRaises(ConnectionLostError):
+            self.comm.write_API6(bytes([Token.reqInfo.value]))
+
+    def test_close_drops_port_even_if_close_fails(self):
+        self.serial.close.side_effect = serial.SerialException("close failed")
+        self.comm.close_serial()
+        assert not self.comm.is_open()
+        # nothing is sent to a port that is gone
+        self.comm.req_info()
+        self.serial.write.assert_not_called()
+
+
+class TestWebsocketSerialConnectionClosed(unittest.TestCase):
+    def make_serial(self, ws):
+        with patch("websockets.sync.client.connect", return_value=ws):
+            return WebsocketSerial("ws://board.local/ws", timeout=0.1)
+
+    def test_read_raises_when_closed(self):
+        ws = Mock()
+        ws.recv.side_effect = websockets.exceptions.ConnectionClosedError(None, None)
+        ser = self.make_serial(ws)
+        with self.assertRaises(ConnectionError):
+            ser.read(1)
+
+    def test_read_returns_pending_data_before_raising(self):
+        ws = Mock()
+        ws.recv.side_effect = [
+            b"\xc0",
+            websockets.exceptions.ConnectionClosedError(None, None),
+        ]
+        ser = self.make_serial(ws)
+        assert ser.read(2) == b"\xc0"
+
+    def test_read_timeout_returns_nothing(self):
+        ws = Mock()
+        ws.recv.side_effect = TimeoutError()
+        ser = self.make_serial(ws)
+        assert ser.read(1) == b""

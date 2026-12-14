@@ -34,7 +34,7 @@ else:
 class AppContext(ApplicationContext):  # type: ignore # 1. Subclass ApplicationContext
     _version_checker: VersionChecker
 
-#    def run(self) -> int:  # 2. Implement run()
+    #    def run(self) -> int:  # 2. Implement run()
     def run(self, initial_pattern: str | None = None) -> int:
         self.make_user_directory()
         self.configure_logger()
@@ -42,8 +42,14 @@ class AppContext(ApplicationContext):  # type: ignore # 1. Subclass ApplicationC
         self.main_window.show()
 
         if initial_pattern:
-            initial_pattern = initial_pattern if path.isabs(initial_pattern) else path.join(getcwd(), initial_pattern) #makes pathes absolute while retaining symlinks
-            self.main_window.fsm.machine.started.connect( # we wait for the main window fsm to init before loading
+            # make paths absolute while retaining symlinks
+            initial_pattern = (
+                initial_pattern
+                if path.isabs(initial_pattern)
+                else path.join(getcwd(), initial_pattern)
+            )
+            # wait for the main window fsm to init before loading
+            self.main_window.fsm.machine.started.connect(
                 lambda: self.main_window.scene.ayabimage.load(initial_pattern)
             )
 
@@ -72,7 +78,6 @@ class AppContext(ApplicationContext):  # type: ignore # 1. Subclass ApplicationC
             logging.Formatter("%(asctime)s %(name)-8s %(levelname)-8s %(message)s")
         )
         logging.getLogger().addHandler(console)
-
 
     def install_translator(self) -> None:
         # set constants for QSettings
@@ -113,16 +118,16 @@ class AppContext(ApplicationContext):  # type: ignore # 1. Subclass ApplicationC
     def main_window(self) -> GuiMain:
         return GuiMain(self)
 
+
 def parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="AYAB Desktop"
-    )
+    parser = argparse.ArgumentParser(description="AYAB Desktop")
     parser.add_argument(
         "pattern_file",
         nargs="?",
         help="(optional) Open a supported pattern file on startup.",
     )
     return parser.parse_args()
+
 
 if __name__ == "__main__":
     args = parse_arguments()
