@@ -149,43 +149,10 @@ jobs:
         run: mise run build:prepare
 
       # The wheels installed by uv are arm64 only: replace those with native
-      # code by universal2 wheels, published as such or fused from the x86_64
-      # and arm64 wheels. Versions are taken from uv.lock.
+      # code by universal2 wheels (see scripts/macos_universal2.py)
       - name: Install universal2 native dependencies
         run: |
-          requirements="$RUNNER_TEMP/requirements.txt"
-          wheels="$RUNNER_TEMP/wheels"
-          mkdir -p "$wheels"
-          uv export --frozen --no-hashes --no-annotate -o "$requirements"
-
-          pin() { grep -i "^$1==" "$requirements"; }
-          download() { # requirement platform destination
-            "$pythonLocation/bin/python" -m pip download --no-deps \
-              --only-binary=:all: --platform "$2" --dest "$3" "$1"
-          }
-          universal2() { # package platform
-            download "$(pin "$1")" "$2" "$wheels"
-          }
-          fuse() { # package x86_64-platform
-            local tmp
-            tmp=$(mktemp -d)
-            download "$(pin "$1")" "$2" "$tmp"
-            download "$(pin "$1")" macosx_11_0_arm64 "$tmp"
-            uvx --from delocate==0.11.0 delocate-fuse \
-              "$tmp"/*arm64*.whl "$tmp"/*x86_64*.whl -w "$wheels"
-          }
-
-          fuse pillow macosx_10_10_x86_64
-          fuse simpleaudio-patched macosx_10_9_x86_64
-          universal2 bitarray macosx_10_9_universal2
-          fuse zeroconf macosx_10_9_x86_64
-          universal2 websockets macosx_10_9_universal2
-          # Native dependencies of esptool (pinned in pyproject.toml)
-          universal2 cryptography macosx_10_9_universal2
-          fuse cffi macosx_10_15_x86_64
-          fuse pyyaml macosx_10_15_x86_64
-
-          uv pip install --reinstall --no-deps "$wheels"/*.whl
+          mise run build:universal2
           # From now on, `uv run` must not put the arm64 wheels back
           echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"
 

@@ -50,7 +50,7 @@ dev = [
 package = false
 default-groups = ["build", "dev"]
 # esptool dependencies with native code, pinned for the macOS universal2 build
-# (see build-multi-os.yml): cryptography has no x86_64 macOS wheels from 49
+# (scripts/macos_universal2.py): cryptography has no x86_64 macOS wheels from 49
 constraint-dependencies = [
     "cryptography==48.0.1",
     "cffi==2.1.1",
