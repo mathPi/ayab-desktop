@@ -112,6 +112,10 @@ depends = ["sync", "firmware", "generate"]
 description = "macOS: replace the native dependencies by universal2 wheels (then keep UV_NO_SYNC=1)"
 run = "uv run --no-sync python scripts/macos_universal2.py"
 
+[tasks."build:appimage"]
+description = "Linux: package the frozen app as target/AYAB-x86_64.AppImage"
+run = "python scripts/build_appimage.py"
+
 [tasks."build:freeze"]
 description = "Freeze the application with fbs/PyInstaller (output in target/)"
 run = "uv run fbs freeze"

@@ -222,15 +222,16 @@ jobs:
           name: ${{ steps.diskimage.outputs.name }}
           path: ${{ steps.diskimage.outputs.path }}
 
-  # see https://github.com/AppImage/AppImageKit/wiki/Bundling-Python-apps
   build-appimage:
-    name: Create and upload Linux AppImage release
+    name: Create and upload Linux AppImage
     needs: vars
+    # The AppImage needs a glibc at least as recent as the build machine's
+    # (2.35 on Ubuntu 22.04): build on the oldest supported runner
     runs-on: ubuntu-22.04
     env:
       TAG: ${{ needs.vars.outputs.tag }}
     steps:
-      - name: Checkout repo into AppDir
+      - name: Checkout code
         uses: actions/checkout@v7
         with:
           submodules: recursive
@@ -239,7 +240,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev
+          sudo apt-get install -y libasound2-dev # simpleaudio is built from source
 
       - name: Install Python and uv with mise
         uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
@@ -250,87 +251,18 @@ jobs:
       - name: Install dependencies, download firmwares, generate UI files
         run: mise run build:prepare
 
-      - name: Relocate
+      - name: Build app
+        run: mise run build:freeze
+
+      - name: Create AppImage
         run: |
-          mkdir git
-          shopt -s extglob dotglob
-          cp -r !(git|.venv) git
-          shopt -u dotglob
-
-      # Pinning python-appimage to avoid surprise changes
-      # and using a specific tag of the manylinux image to
-      # get it to output an AppImage including the expected
-      # Python version.
-      - name: Build AppImage of Python designed for manylinux
-        run: uvx --from python-appimage==1.4.6 python-appimage build manylinux 2_28_x86_64:2026.09.14-1 cp311-cp311
-
-      - name: Extract the AppImage
-        run: |
-          chmod +x python3.11*-cp311-cp311-manylinux_2_28_x86_64.AppImage
-          ./python3.11*-cp311-cp311-manylinux_2_28_x86_64.AppImage --appimage-extract
-
-      - name: Move repo
-        run: mv git/* squashfs-root
-
-      - name: Install dependencies
-        run: |
-          uv export --frozen --no-hashes --no-annotate -o "$RUNNER_TEMP/requirements.txt"
-          cd squashfs-root
-          ./AppRun -m pip install -r "$RUNNER_TEMP/requirements.txt"
-
-      - name: Remove unneeded files
-        run: |
-          rm squashfs-root/src/main/python/main/ayab/*_gui.ui
-          rm squashfs-root/src/main/python/main/ayab/ayab_logo_rc.qrc
-          rm squashfs-root/src/main/python/main/ayab/engine/lowercase_e_rc.qrc
-          rm squashfs-root/src/main/python/main/ayab/engine/lowercase_e_reversed_rc.qrc
-
-      - name: Replace AppRun
-        run: |
-          cd squashfs-root
-          rm AppRun
-          cp linux-build/appimage/AppRun .
-
-      - name: Add icon
-        run: |
-          cd squashfs-root
-          rm -f *.png
-          rm -rf usr/share/icons/
-          cp linux-build/appimage/ayab.png ayab.png
-          mkdir -p usr/share/icons/hicolor/128x128/apps/
-          cp ayab.png usr/share/icons/hicolor/128x128/apps/
-
-      - name: Create desktop file
-        run: |
-          cd squashfs-root
-          rm -f python*.desktop
-          mkdir -p usr/share/applications/
-          rm -f usr/share/applications/*.desktop
-          cp linux-build/appimage/com.ayab_knitting.ayab.desktop com.ayab_knitting.ayab.desktop
-          cp com.ayab_knitting.ayab.desktop usr/share/applications/com.ayab_knitting.ayab.desktop
-
-      - name: Add metadata
-        run: |
-          cd squashfs-root
-          mkdir -p usr/share/metainfo/
-          rm -f usr/share/metainfo/*.appdata.xml
-          cp linux-build/appimage/ayab.appdata.xml usr/share/metainfo/
-
-      - name: Convert to AppImage
-        run: |
-          appimagetool_path=$(curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/probonopd/go-appimage/releases/expanded_assets/continuous | grep 'appimagetool-.*-x86_64.AppImage' | head -n 1 | cut -d '"' -f 2)
-          curl -fsSL --proto '=https' --proto-redir '=https' -O "https://github.com${appimagetool_path}"
-          chmod +x appimagetool-*-x86_64.AppImage
-          chmod 755 squashfs-root
-          sudo apt install appstream
-          VERSION="$TAG" ./appimagetool-*-x86_64.AppImage squashfs-root/
-          sudo apt remove appstream
-          mv "ayab-$TAG-x86_64.AppImage" "AYAB-$TAG-x86_64.AppImage"
+          mise run build:appimage
+          mv target/AYAB-x86_64.AppImage "target/AYAB-$TAG-x86_64.AppImage"
 
       - uses: actions/upload-artifact@v7
         with:
           name: AYAB-${{ env.TAG }}-x86_64.AppImage
-          path: AYAB-${{ env.TAG }}-x86_64.AppImage
+          path: target/AYAB-${{ env.TAG }}-x86_64.AppImage
 
   release:
     name: Attach the packages to a draft release
